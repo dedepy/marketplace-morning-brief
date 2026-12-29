@@ -23,12 +23,19 @@ def parse_sale(row: dict[str, str], line: int) -> Sale:
     """Проверить строку CSV и привести поля к нужным типам."""
     if None in row or None in row.values():
         raise ValueError(f"Строка {line}: проверьте число полей")
-    if not row["sku"].strip():
+    sku = row["sku"].strip()
+    if not sku:
         raise ValueError(f"Строка {line}: пустой артикул")
+    if not sku.isprintable():
+        raise ValueError(f"Строка {line}: артикул должен занимать одну строку")
     try:
+        raw_date = row["date"].strip()
+        day = date.fromisoformat(raw_date)
+        if day.isoformat() != raw_date:
+            raise ValueError
         sale = Sale(
-            day=date.fromisoformat(row["date"].strip()),
-            sku=row["sku"].strip(),
+            day=day,
+            sku=sku,
             orders=int(row["orders"]),
             revenue=int(row["revenue"]),
             ads=int(row["ads"]),
@@ -36,7 +43,7 @@ def parse_sale(row: dict[str, str], line: int) -> Sale:
             note=row.get("note", "").strip(),
         )
     except ValueError as exc:
-        raise ValueError(f"Строка {line}: проверьте дату и целые числа") from exc
+        raise ValueError(f"Строка {line}: проверьте дату (ГГГГ-ММ-ДД) и целые числа") from exc
     if min(sale.orders, sale.revenue, sale.ads, sale.stock) < 0:
         raise ValueError(f"Строка {line}: отрицательное значение")
     return sale

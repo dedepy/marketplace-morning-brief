@@ -7,7 +7,9 @@ from html import escape
 from pathlib import Path
 
 from advice import recommend
-from metrics import Analysis, Signal, ad_share_pct, select_alerts
+from metrics import (
+    AD_LIMIT, STOCK_LIMIT, URGENT_STOCK, Analysis, Signal, ad_share_pct, select_alerts,
+)
 from sales import Sale, load_sales
 from telegram_delivery import TelegramError, send_brief, setup
 
@@ -24,23 +26,45 @@ def number(value: float | None, digits: int = 2) -> str:
     return f"{value:.{digits}f}".rstrip("0").rstrip(".").replace(".", ",")
 
 
-def describe(item: Analysis) -> str:
+def share_label(share: float | None, digits: int = 2) -> str:
+    if share is None:
+        return "нет выручки"
+    # После округления превышение не должно выглядеть как ровно 15%.
+    if share > AD_LIMIT and round(share, digits) == AD_LIMIT:
+        return f"выше {AD_LIMIT}%"
+    return f"{number(share, digits)}%"
+
+
+def stock_label(days: float) -> str:
+    if days < 1:
+        return "менее суток"
+    rounded = round(float(days), 2)
+    for limit in (URGENT_STOCK, STOCK_LIMIT):
+        if days < limit and rounded == limit:
+            return f"менее {limit} дней"
+    if rounded == 1:
+        return "1 день"
+    unit = "дней" if rounded >= 5 and rounded.is_integer() else "дня"
+    return f"{number(rounded)} {unit}"
+
+
+def describe(item: Analysis) -> list[str]:
     day = item.latest
     facts = []
     if Signal.NO_STOCK in item.signals:
         facts.append("товар закончился")
-    elif Signal.LOW_STOCK in item.signals:
-        facts.append(f"запас на {number(item.stock_days)} дн. ({day.stock} шт.)")
+    elif Signal.LOW_STOCK in item.signals and item.stock_days is not None:
+        facts.append(f"запас {day.stock} шт. ({stock_label(item.stock_days)})")
     if Signal.ADS_WITHOUT_REVENUE in item.signals:
-        facts.append(f"реклама {rubles(day.ads)} при нулевой выручке")
+        facts.append(f"реклама {rubles(day.ads)}, выручка 0 руб.")
     elif Signal.HIGH_AD_SHARE in item.signals:
-        facts.append(f"ДРР {number(item.ad_share)}% ({rubles(day.ads)})")
+        facts.append(f"ДРР {share_label(item.ad_share)} ({rubles(day.ads)})")
     if Signal.ORDER_DROP in item.signals:
         facts.append(
-            f"заказы {day.orders} при среднем {number(item.previous_avg)} "
-            f"({number(item.order_change)}%)"
+            f"Заказы {number(item.order_change)}% "
+            f"({day.orders} при среднем {number(item.previous_avg)})"
         )
-    return ", ".join(facts)
+    return facts
 
 
 def build_brief(
@@ -55,7 +79,7 @@ def build_brief(
     revenue = sum(day.revenue for day in latest)
     ads = sum(day.ads for day in latest)
     share = ad_share_pct(ads, revenue)
-    ratio = f"{number(share, digits=1)}%" if share is not None else "нет выручки"
+    ratio = share_label(share, digits=1)
     heading = f"Утренняя сводка за {latest[0].day:%d.%m.%Y}"
     lines = [
         f"<b>{heading}</b>" if telegram else heading,
@@ -71,11 +95,15 @@ def build_brief(
             marker = "🔴" if urgent else "🟠"
             title = f"{marker} <b>{title}</b>"
         lines.extend(["", title])
-        for item in group:
+        for index, item in enumerate(group):
+            if index:
+                lines.append("")
             sku = item.latest.sku
-            label = f"<code>{escape(sku)}</code>" if telegram else sku
+            label = f"<b>{escape(sku)}</b>" if telegram else sku
             tip = actions[sku]
-            lines.append(f"{label} — {describe(item)}")
+            facts = describe(item)
+            detail = "\n".join(map(escape, facts)) if telegram else " · ".join(facts)
+            lines.append(f"{label} — {detail}")
             lines.append("→ " + escape(tip) if telegram else "  " + tip)
     return "\n".join(lines)
 
