@@ -2,10 +2,12 @@
 
 import argparse
 import csv
+import sys
 from pathlib import Path
 
+from advice import recommend
 from metrics import Analysis, Signal, ad_share_pct, select_alerts
-from sales import load_sales
+from sales import Sale, load_sales
 
 SAMPLE = Path(__file__).parent / "data" / "sales.csv"
 
@@ -39,39 +41,47 @@ def describe(item: Analysis) -> str:
     return f"{day.sku} — " + ", ".join(facts)
 
 
+def build_brief(
+    history: dict[str, list[Sale]], alerts: list[Analysis], actions: dict[str, str]
+) -> str:
+    """Собираем один текст, чтобы терминал и Telegram показывали одни и те же факты."""
+    latest = [sales[-1] for sales in history.values()]
+    revenue = sum(day.revenue for day in latest)
+    ads = sum(day.ads for day in latest)
+    share = ad_share_pct(ads, revenue)
+    ratio = f"{number(share, digits=1)}%" if share is not None else "нет выручки"
+    lines = [
+        f"Магазин за {latest[0].day:%d.%m.%Y}",
+        f"Заказы: {sum(day.orders for day in latest)} | Выручка: {rubles(revenue)}",
+        f"Реклама: {rubles(ads)} | ДРР: {ratio}",
+        f"Требуют внимания: {len(alerts)} из {len(history)}",
+    ]
+    for urgent, title in [(True, "Срочно"), (False, "Проверить")]:
+        group = [item for item in alerts if item.urgent == urgent]
+        if group:
+            lines.extend(["", title])
+            for item in group:
+                lines.append(describe(item))
+                lines.append("  " + actions[item.latest.sku])
+    return "\n".join(lines)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("csv", type=Path, nargs="?", default=SAMPLE)
+    parser.add_argument(
+        "--ai", action="store_true", help="Уточнить действия по заметкам через Ollama"
+    )
     args = parser.parse_args()
     try:
         history = load_sales(args.csv)
     except (OSError, ValueError, csv.Error) as exc:
         parser.exit(1, f"Ошибка загрузки: {exc}\n")
 
-    latest = [sales[-1] for sales in history.values()]
-    rows = sum(len(sales) for sales in history.values())
-    days = rows // len(history)  # Для каждого артикула есть строка за каждый день.
-    print(f"Товаров: {len(history)} | Дней: {days} | Строк: {rows}")
-    revenue = sum(item.revenue for item in latest)
-    ads = sum(item.ads for item in latest)
-    share = ad_share_pct(ads, revenue)
-    print(f"Итоги за {latest[0].day:%d.%m.%Y}")
-    print(f"Заказы: {sum(item.orders for item in latest)}")
-    print(f"Выручка: {rubles(revenue)}")
-    print(f"Реклама: {rubles(ads)}")
-    if share is None:
-        print("ДРР магазина не определена при нулевой выручке")
-    else:
-        print(f"ДРР магазина: {number(share, digits=1)}%")
-
     alerts = select_alerts(history)
-    print(f"Требуют внимания: {len(alerts)} из {len(history)}")
-    for urgent, title in [(True, "Срочно"), (False, "Проверить")]:
-        group = [item for item in alerts if item.urgent == urgent]
-        if group:
-            print(f"\n{title}")
-            for item in group:
-                print(describe(item))
+    actions, status = recommend(alerts, args.ai)
+    print(status, file=sys.stderr)
+    print(build_brief(history, alerts, actions))
 
 
 if __name__ == "__main__":
